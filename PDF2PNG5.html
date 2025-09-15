@@ -314,12 +314,15 @@ function downloadCanvasAsPng(canvas, filename) {
 //    is 400 (index = (1 * 100 + 0) * 4 ), since each row takes up 400 indices (starting from 0). So this pixel is
 //    at data[400] → Red, data[401] → Green, data[402] → Blue, and data[403] → Alpha
 //    Then check if the RGB values represent a black pixel, if it is, then set y cooridnate value to be the top
-// Two other items to note:
+// Three other items to note:
 // (a) What appears to be black may not be true black (meanin RGB component valaues are all 0). While it does not 
 //     apply this this case, it may be safer to set a threshold (ex. r < 10) instead.
-// (b) If the PDF is an export of another tool, the resulting border may be thicker than what you set in the tool,
-//     as with this case. The tool may set a 1px border, but the function assumes a 2px border in the PDF to be safe.
-//     Otherwise, the cropped image may still have a border since it only cropped up to one pixel from the image.  
+// (b) To support resizing, the viewport and consequently the canvas object was scaled up by 2, this means the border
+//     potentially doubles in thickness. Therefore, if the image has a 1px border, then cropping should aim for 2px at
+//     least, on top of potentially thickened border by the PDF exporting process, described next.
+// (c) If the PDF is an export of another tool, the resulting border may sometimes be thicker than what was set in the tool.
+//     If keep running into failed attempts, then increase the border tickness for the function to be safe. Otherwise,
+//     the cropped image may still have a border since it only cropped up to one pixel from the image.  
 function findCropArea(canvas, borderWidth = 2) {
     const context = canvas.getContext('2d');
     const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
