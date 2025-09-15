@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Client side PDF to PNG conversion tool with image resizing and download functionalities">
+<title>PDF to PNG Converter</title>
+<style>
+    /* 
+    Initial load hides the native file input (in favor of using label to control file name display)
+    Also hides the resize and download controls until the first conversion is completed successfully 
+    */
+    body { font-family: Arial, sans-serif; padding: 20px; }
+    #output-container img { max-width: 100%; margin-top: 10px; border: 1px solid #ccc; }
+    #resize-controls { margin-top: 15px; display: none; }
+    #download-controls { margin-top: 15px; display: none; }
+    #image-info { margin-top: 15px; font-size: 0.9em; color: #333; }
+    label { display: inline-block; margin-right: 10px; }
+    #pdf-file-input { display: none; }
+    /* Style the custom file select button */
+    #file-select-label {
+        cursor: pointer;
+        padding: 6px 12px;
+        background: #0078d4;
+        color: white;
+        border-radius: 4px;
+    }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+</head>
+<body>
+    <h1>PDF to PNG Converter</h1>
+    <!-- Custom file input UI for better file name control by hiding the file input with label -->
+    <label for="pdf-file-input" id="file-select-label">Select PDF</label>
+    <span id="selected-file-name" style="margin-left:10px; font-weight:bold;"></span>
+    <input type="file" id="pdf-file-input" accept=".pdf" required>
+    <div id="image-info"></div>
+    <div id="output-container"></div>
+
+    <div id="resize-controls">
+        <h3>Resize Image</h3>
+        <label>Width: <input type="number" id="resize-width"></label>
+        <label>Height: <input type="number" id="resize-height"></label>
+        <label><input type="checkbox" id="keep-aspect" checked> Keep Aspect Ratio</label>
+        <label><input type="checkbox" id="enable-smoothing"> Enable Smoothing</label>
+        <button id="resize-btn">Resize</button>
+    </div>
+
+    <div id="download-controls">
+        <h3>Download Image</h3>
+        <button id="download-btn">Download Image</button>
+    </div>
+
+<script>
+pdfjsLib.GlobalWorkerOptions.workerSrc = 
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+// Initialize to track UI controls and variables
+const pdfFileInput = document.getElementById('pdf-file-input');
+const selectedFileNameSpan = document.getElementById('selected-file-name');
+const outputContainer = document.getElementById('output-container');
+const resizeControls = document.getElementById('resize-controls');
+const downloadControls = document.getElementById('download-controls');
+const resizeWidthInput = document.getElementById('resize-width');
+const resizeHeightInput = document.getElementById('resize-height');
+const keepAspectCheckbox = document.getElementById('keep-aspect');
+const enableSmoothingCheckbox = document.getElementById('enable-smoothing');
+const resizeBtn = document.getElementById('resize-btn');
+const downloadBtn = document.getElementById('download-btn');
+const imageInfoDiv = document.getElementById('image-info');
+
+let currentCanvas = null;
+let originalAspectRatio = null;
+let downloadFileName = "export.png";
+
+// Set up the main event listener to start the cropping, displaying, and tracking process after the 
+// PDF file is loaded through the UI element.
+pdfFileInput.addEventListener('change', async (event) => {
+
+    // Get the fileList object, which is a list of File objects representing the files selected
+    // In this case, only one file is expected.
+    const file = event.target.files[0];
+    if (!file) return;
+
+    // Show file name in the custom label area
+    selectedFileNameSpan.textContent = file.name;
+
+    // Reset UI before processing
+    outputContainer.innerHTML = '';
+    imageInfoDiv.textContent = '';
+    resizeControls.style.display = 'none';
+    downloadControls.style.display = 'none';
+    currentCanvas = null;
+    originalCroppedCanvas = null;
+
+    // Set the download PNG file name to be the same as the source PDF file
+    downloadFileName = file.name.replace(/\.pdf$/i, ".png");
+
+    // Prepare the PDF file data for processing
+    const arrayBuffer = await file.arrayBuffer();
+    const pdfData = new Uint8Array(arrayBuffer);
+
+    try {
+        // Get the first page of the PDF file data (PDFPageProxy object)
+        // Note: The script is written assuming only the first page has the image to extract
+        const loadingTask = pdfjsLib.getDocument({ data: pdfData });
+        const pdf = await loadingTask.promise;
+        const page = await pdf.getPage(1);
+
+        // Get the PageViewport object that describes the dimensions of the PDF page, used to set 
+        // the size of an HTML <canvas> element before rendering the page onto it.
+        // Note: Zooming in with default scale of 2 to provide better resizing result (so the
+        // image displayed in the browser after the file is loaded is not the natural size)
+        const scale = 2;
+        const viewport = page.getViewport({ scale });
+
+        // Creates a temporary, offscreen canvas element with 2D drawing context and use the 
+        // viewport object dimension to set width and height of the canvas object (based on the scale)
+        // and then render the viewport object onto the canvas. 
+        const tempCanvas = document.createElement('canvas');
+        const tempContext = tempCanvas.getContext('2d');
+        tempCanvas.width = viewport.width;
+        tempCanvas.height = viewport.height;
+        await page.render({ canvasContext: tempContext, viewport }).promise;
+
+        // Crop the canvas object based on the rule that the image to extract has a black border around it
+        const trimmedCanvas = cropImage(tempCanvas);
+        if (!trimmedCanvas) {
+            outputContainer.innerHTML = '<p>Could not crop image.</p>';
+            pdfFileInput.value = ''; // Allow reselecting same file
+            return;
+        }
+
+        // The cropped canvas object is ready for display and track the aspect ratio to
+        // support keeping aspect ratio as part of the resizing functionality
+        currentCanvas = trimmedCanvas;
+        originalAspectRatio = currentCanvas.width / currentCanvas.height;
+
+        displayImage(currentCanvas);
+        updateImageInfo(currentCanvas);
+
+        // Once the image is displayed, show previously hidden controls
+        resizeControls.style.display = 'block';
+        downloadControls.style.display = 'block';
+
+        // Pre-fill resize inputs
+        resizeWidthInput.value = currentCanvas.width;
+        resizeHeightInput.value = currentCanvas.height;
+
+    } catch (error) {
+        console.error('Error during PDF processing:', error);
+        outputContainer.innerHTML = '<p>Failed to process the PDF.</p>';
+    }
+
+    // This line ensures the same file can be selected again
+    pdfFileInput.value = '';
+
+});
+
+// Create an img element in the output container to display the cropped image converted from
+// the offscreen canvas object based on PNG format
+function displayImage(canvas) {
+    const img = document.createElement('img');
+    img.src = canvas.toDataURL('image/png');
+    outputContainer.innerHTML = '';
+    outputContainer.appendChild(img);
+}
+
+// Use template iterals (backticks) to report on the dimension of the image displayed
+function updateImageInfo(canvas) {
+    imageInfoDiv.textContent = `Dimensions: ${canvas.width} x ${canvas.height} px`;
+}
+
+// Create an event listener to track the download button and trigger the image download when clicked 
+downloadBtn.addEventListener('click', () => {
+    if (currentCanvas) {
+        downloadCanvasAsPng(currentCanvas, downloadFileName);
+    }
+});
+
+// Create an event listener to execute the resizing process, which follows the similar steps of 
+// creating offscreen canvas object to display the resized image, based on the dimensions and options
+// specified by user. 
+resizeBtn.addEventListener('click', () => {
+    const newWidth = parseInt(resizeWidthInput.value, 10);
+    const newHeight = parseInt(resizeHeightInput.value, 10);
+    if (!newWidth || !newHeight) return;
+
+    const resizedCanvas = document.createElement('canvas');
+    resizedCanvas.width = newWidth;
+    resizedCanvas.height = newHeight;
+    const ctx = resizedCanvas.getContext('2d');
+
+    if (enableSmoothingCheckbox.checked) {
+    // Use better interpolation algorithms (like bicubic) instead of faster but lower-quality scaling
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+    }
+    ctx.drawImage(currentCanvas, 0, 0, newWidth, newHeight);
+
+    currentCanvas = resizedCanvas;
+    displayImage(currentCanvas);
+    updateImageInfo(currentCanvas);
+});
+
+// Create event listeners to track resizing operation - Including the aspect ratio checkbox, width and height
+// If the aspect ratio checkbox is checked, then only allow adjusting one dimension, with the other automatically
+// computed, otherwise enable both width and height for changes.
+keepAspectCheckbox.addEventListener('change', () => {
+    if (keepAspectCheckbox.checked) {
+        resizeHeightInput.disabled = false;
+        resizeWidthInput.disabled = false;
+    }
+});
+
+resizeWidthInput.addEventListener('input', () => {
+    if (keepAspectCheckbox.checked && originalAspectRatio) {
+        const newWidth = parseInt(resizeWidthInput.value, 10);
+        if (newWidth > 0) {
+            const newHeight = Math.round(newWidth / originalAspectRatio);
+            resizeHeightInput.value = newHeight;
+            resizeHeightInput.disabled = true;
+        }
+    } else {
+        resizeHeightInput.disabled = false;
+    }
+});
+
+resizeHeightInput.addEventListener('input', () => {
+    if (keepAspectCheckbox.checked && originalAspectRatio) {
+        const newHeight = parseInt(resizeHeightInput.value, 10);
+        if (newHeight > 0) {
+            const newWidth = Math.round(newHeight * originalAspectRatio);
+            resizeWidthInput.value = newWidth;
+            resizeWidthInput.disabled = true;
+        }
+    } else {
+        resizeWidthInput.disabled = false;
+    }
+});
+
+// Triggered when download button is clicked, using a temporary <a> tag's href and download 
+// attributes to download the canvas content as a PNG file
+function downloadCanvasAsPng(canvas, filename) {
+    const dataURL = canvas.toDataURL('image/png');
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = dataURL;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+}
+
+// Find the black enclosed border for an image to support image cropping (only inside the border)
+// Scan from all four directions (top, bottom, left, right) to determine the coordinates to pass back.
+// Using top border detection to demonstrate how this works:
+// (a) The outer loop iterates through each row of the canvas, starting from the very top (y = 0) and moving downwards.
+// (b) The inner loop iterates through each pixel (or column) within the current row, from left to right.
+// (c) Calculates the starting index of the current pixel's color data in the `data` array. Each pixel has 4 components (RGBA).
+// (d) Checks if the current pixel is considered "black" using `isBlackPixel` function, which inspects the R, G, and B components.
+// (e) If a black pixel is found, its y-coordinate is assigned to the `top` variable. Then exit the inner loop.
+// (f) If a black pixel was found in the current row (meaning `top` is no longer its initial -1 value), exits the outer loop 
+//     as the overall top border has been determined.
+// An important concept to understand is that getImageData() returns a Uint8ClampedArray (i.e. data), 
+// which contains RGBA values for every pixel in a flat, one-dimensional array, this means:
+// 1. Each pixel takes up 4 consecutive entries in the array:
+//    data[index] → Red
+//    data[index + 1] → Green
+//    data[index + 2] → Blue
+//    data[index + 3] → Alpha (opacity)
+// 2. Essentially, the function needs to map a 2D coordinate (x, y) to a 1D index in the data array, therefore:
+//    If the width of the image is 100px, and you are at the beginning of the second row (x= 0, y=1), the array index
+//    is 400 (index = (1 * 100 + 0) * 4 ), since each row takes up 400 indices (starting from 0). So this pixel is
+//    at data[400] → Red, data[401] → Green, data[402] → Blue, and data[403] → Alpha
+//    Then check if the RGB values represent a black pixel, if it is, then set y cooridnate value to be the top
+// Three other items to note:
+// (a) What appears to be black may not be true black (meanin RGB component valaues are all 0). While it does not 
+//     apply this this case, it may be safer to set a threshold (ex. r < 10) instead.
+// (b) To support resizing, the viewport and consequently the canvas object was scaled up by 2, this means the border
+//     potentially doubles in thickness. Therefore, if the image has a 1px border, then cropping should aim for 2px at
+//     least, on top of potentially thickened border by the PDF exporting process, described next.
+// (c) If the PDF is an export of another tool, the resulting border may sometimes be thicker than what was set in the tool.
+//     If keep running into failed attempts, then increase the border tickness for the function to be safe. Otherwise,
+//     the cropped image may still have a border since it only cropped up to one pixel from the image.  
+function findCropArea(canvas, borderWidth = 2) {
+    const context = canvas.getContext('2d');
+    const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+    const data = imageData.data;
+    const width = imageData.width;
+
+    //console.log('canvas width:', canvas.width, ' canvas height:', canvas.height, ' image height:', imageData.height, ' image width:', imageData.width)
+
+    const isBlackPixel = (r, g, b) => r === 0 && g === 0 && b === 0;
+    //const isBlackPixel = (r, g, b, tolerance = 15) => r < tolerance && g < tolerance && b < tolerance;
+
+    let top = -1, bottom = -1, left = -1, right = -1;
+
+    // Find top border
+    for (let y = 0; y < canvas.height; y++) {
+        for (let x = 0; x < canvas.width; x++) {
+            const index = (y * width + x) * 4;
+            if (isBlackPixel(data[index], data[index+1], data[index+2])) {
+                top = y;
+                break;
+            }
+        }
+        if (top !== -1) break;
+
+    }
+
+    console.log('top:', top);
+
+    // Find bottom border
+    for (let y = canvas.height - 1; y >= 0; y--) {
+        for (let x = 0; x < canvas.width; x++) {
+            const index = (y * width + x) * 4;
+            if (isBlackPixel(data[index], data[index+1], data[index+2])) {
+                bottom = y;
+                break;
+            }
+        }
+        if (bottom !== -1) break;
+
+    }
+    
+    console.log('bottom:', bottom);
+
+    // Find left border
+    for (let x = 0; x < canvas.width; x++) {
+        for (let y = 0; y < canvas.height; y++) {
+            const index = (y * width + x) * 4;
+            if (isBlackPixel(data[index], data[index+1], data[index+2])) {
+                left = x;
+                break;
+            }
+        }
+        if (left !== -1) break;
+
+    } 
+
+    console.log('left:', left);
+    
+    // Find right border
+    for (let x = canvas.width - 1; x >= 0; x--) {
+        for (let y = 0; y < canvas.height; y++) {
+            const index = (y * width + x) * 4;
+            if (isBlackPixel(data[index], data[index+1], data[index+2])) {
+                right = x;
+                break;
+            }
+        }
+        if (right !== -1) break;
+
+    } 
+
+    console.log('right:', right);
+
+    if (top === -1 || bottom === -1 || left === -1 || right === -1) {
+        return null; // Border not found
+    }
+
+    console.log('top:', top, ' bottom:', bottom, ' left: ', left, ' right:', right);
+
+    // Add a small offset to ensure the border itself is not included in the crop image
+    return{
+        x: left + borderWidth,
+        y: top + borderWidth,
+        width: right - left - (2 * borderWidth),
+        height: bottom - top - (2 * borderWidth)
+    };
+
+}
+
+// Draws and return the cropped image, after finding the coordinates of the image border
+// Note on drawimage - First set of the arguments define the image to crop and then the coordinates
+// for cropping, the second set of arugements define the coordinates to place the image on the canvas
+function cropImage(originalCanvas) {
+    const cropRect = findCropArea(originalCanvas);
+    if (!cropRect) return null;
+
+    const croppedCanvas = document.createElement('canvas');
+    const croppedContext = croppedCanvas.getContext('2d');
+    croppedCanvas.width = cropRect.width;
+    croppedCanvas.height = cropRect.height;
+
+    croppedContext.drawImage(
+        originalCanvas,
+        cropRect.x, cropRect.y, cropRect.width, cropRect.height, // Source rectangle
+        0, 0, cropRect.width, cropRect.height // Destination rectangle
+    );
+
+    return croppedCanvas;
+}
+
+
+    </script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Two-Section Layout</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+    }
+    .container {
+      display: flex;
+      height: 100vh;
+    }
+    .left-section {
+      width: 60%;
+      padding: 20px;
+      background-color: #f0f0f0;
+      overflow-y: auto;
+    }
+    .right-section {
+      width: 40%;
+      padding: 20px;
+      background-color: #ffffff;
+      overflow-y: auto;
+      border-left: 2px solid #ccc;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="left-section">
+      <h2>Welcome</h2>
+      <p>This is the left section with static content.</p>
+    </div>
+    <div class="right-section" id="right-content">
+      <!-- External HTML will be loaded here -->
+    </div>
+  </div>
+
+  <script>
+    // Load external HTML into the right section
+    fetch('right-content.html')
+      .then(response => response.text())
+      .then(html => {
+        document.getElementById('right-content').innerHTML = html;
+      })
+      .catch(error => {
+        document.getElementById('right-content').innerHTML = "<p>Error loading content.</p>";
+        console.error('Error loading external HTML:', error);
+      });
+  </script>
+</body>
+</html>
